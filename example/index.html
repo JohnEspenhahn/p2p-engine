@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Berry picking for two</title>
+<style>
+body{font:16px/1.5 system-ui;margin:0 auto;max-width:480px;padding:16px;background:#fbf7ec;color:#28301f}
+canvas{width:100%;aspect-ratio:1;background:#a9bb74;border-radius:12px;touch-action:none}
+button,input{font:inherit;padding:8px 12px}input{width:9em}#status{min-height:3em}
+</style>
+<h1>Berry picking for two</h1>
+<p><button id="host">Get a code</button> <input id="code" aria-label="Room code" autocomplete="off"> <button id="join">Join</button></p>
+<p id="status" role="status">Open this page in two browsers. One gets a code, the other joins with it.</p>
+<canvas width="480" height="480"></canvas>
+<p id="score"></p>
+<script type="module" src="main.js"></script>
+</html>

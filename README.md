@@ -1,0 +1,104 @@
+# p2p-engine
+
+The connection between two players of a browser game. One player reads out an eight-letter code, the other types it in, and
+their browsers talk to each other over WebRTC. It is plain JavaScript modules with no dependencies and no build step.
+
+What it does:
+
+- **Pairing.** A code lasts ten minutes and works once. A small server of yours swaps the two browsers' connection details,
+  and never sees the game.
+- **Two channels.** One is ordered and reliable, for the rules of the game. The other is fast and may lose messages, for
+  movement.
+- **Finding each other again.** Two devices that have played together can reconnect after a reload or a dropped
+  connection, without a code. Each proves who it is with a key that stays in its browser.
+- **Shared state.** Only what changed is sent, and a copy that has gone wrong is found and repaired by its checksums.
+- **Smooth movement.** The other player walks evenly even when packets come late, in bursts or not at all.
+
+What it does not do: a room is for **two players**, a host and a guest. The host's browser holds the real copy of the game
+and applies the rules. The engine draws nothing and has no opinion about your game.
+
+## What you must supply
+
+This repository holds no addresses, keys or accounts, and has no defaults for them. Configure these in your own game:
+
+| What | Where | Without it |
+| --- | --- | --- |
+| The address of your pairing endpoint | `defineGame({endpoint})` | `defineGame` throws |
+| A TURN relay | `issueRelay`, on the server | `turnIssuer` and `pairingHandler` throw |
+| A store that all your server processes share | `store`, on the server | `pairingHandler` throws |
+
+All play goes through the relay, so that players never learn each other's network address. Any TURN provider will do.
+
+## Set it up
+
+Describe the game once, in a file that both the page and the server import.
+
+```js
+import {defineGame} from "./p2p-engine/index.js";
+
+export const game=defineGame({
+  name:"berries",              // names storage and channels, so don't change it later
+  version:1,                   // raise it when an older page can't understand a newer one
+  endpoint:"/pair",            // your own server
+  large:{host:["welcome"]},    // message types that may be over 8 KB
+  messages:{unreachable:"Couldn’t find your friend."}   // any sentence from src/messages.js
+});
+```
+
+On the server, answer that endpoint. Keep the relay's address and token in the server's environment.
+
+```js
+import {pairingHandler,redisPairingStore,turnIssuer} from "p2p-engine/server";
+
+export default pairingHandler({
+  game,
+  store:redisPairingStore(runRedisCommand,"berries:pair:"),   // or localPairingStore() for one process
+  issueRelay:turnIssuer({url:process.env.RELAY_ISSUER_URL,token:process.env.RELAY_ISSUER_TOKEN}),
+  clientAddress:req=>req.headers["x-real-ip"]                 // only if your own proxy sets it
+});
+```
+
+`turnIssuer` suits a provider that answers a POST with `{iceServers}`. For any other, pass an async function that returns
+fresh ICE servers with temporary credentials.
+
+On the page, extend `PeerSession` with what your two players tell each other.
+
+```js
+class MySession extends PeerSession{
+  async opened(link){if(link.role==="guest")link.send({type:"hello"});}
+  async receive(link,message){
+    if(link.role==="host" && message.type==="hello"){
+      link.send({type:"welcome",copy:this.copy});
+      link.ready=true;this.established(link);
+    }
+    // ...
+  }
+}
+const session=new MySession(game,secretKeptByThisBrowser);
+await session.offer(newRoom());          // host: session.link.ticket.code is the code
+await session.joinCode("ABCDWXYZ");      // guest
+```
+
+`src/session.js` lists every method to override. `example/` is a whole game in which two people pick berries off one field:
+`berry-session.js` has the host's rules, changes, repair, movement and reconnecting in about 90 lines.
+
+## Copy it into a game
+
+For a game with no build step, copy the code in and commit it:
+
+```sh
+node scripts/copy-into.js ../my-game/public/p2p-engine ../my-game/lib/p2p-engine
+```
+
+The first folder is for the page and the second, which you can leave out, for the server. `VERSION.txt` in each says which
+commit it came from. Change the engine here and copy again, never in the copies.
+
+## Test it
+
+```sh
+npm test
+npm install --no-save playwright node-turn && node test/browser.mjs
+```
+
+The second plays the example in two real browsers through a relay on your own computer. `npm run example` starts the example
+by itself; `example/server.js` says which variables it needs.

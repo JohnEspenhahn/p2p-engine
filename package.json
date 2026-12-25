@@ -1,0 +1,17 @@
+{
+  "name": "p2p-engine",
+  "version": "1.0.0",
+  "description": "Two players in one browser game, connected directly over WebRTC.",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.js",
+    "./server": "./server/index.js"
+  },
+  "files": ["src", "server", "scripts"],
+  "engines": {"node": ">=22"},
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "example": "node example/server.js"
+  }
+}
