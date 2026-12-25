@@ -4,8 +4,8 @@ export function redisPairingStore(command,prefix){
   if(typeof command!=="function" || !prefix)throw Error("A Redis pairing store needs a command function and a key prefix.");
   const key=code=>prefix+code;
   return {
-    async allow(ip,limit,op){
-      const count=await command("EVAL","local n=redis.call('INCR',KEYS[1]); if n==1 then redis.call('EXPIRE',KEYS[1],60) end; return n",1,key(op+":"+ip));
+    async allow(ip,limit,op,seconds=60){
+      const count=await command("EVAL","local n=redis.call('INCR',KEYS[1]); if n==1 then redis.call('EXPIRE',KEYS[1],ARGV[1]) end; return n",1,key(op+":"+ip),seconds);
       return count<=limit;
     },
     get:code=>command("GET",key(code)),

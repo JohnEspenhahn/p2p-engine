@@ -12,7 +12,12 @@ What it does:
 - **Finding each other again.** Two devices that have played together can reconnect after a reload or a dropped
   connection, without a code. Each proves who it is with a key that stays in its browser.
 - **Shared state.** Only what changed is sent, and a copy that has gone wrong is found and repaired by its checksums.
+- **Saving, and playing apart.** The game is saved on each device at every change and works offline. When the players meet
+  again, their copies are brought together, by a rule of yours if both had played on.
 - **Smooth movement.** The other player walks evenly even when packets come late, in bursts or not at all.
+
+**If you are a coding agent, or have one, start with [AGENTS.md](AGENTS.md).** It covers adding this to a game, deciding how
+two saves are joined, deploying to Vercel, and what that costs.
 
 What it does not do: a room is for **two players**, a host and a guest. The host's browser holds the real copy of the game
 and applies the rules. The engine draws nothing and has no opinion about your game.
@@ -27,7 +32,9 @@ This repository holds no addresses, keys or accounts, and has no defaults for th
 | A TURN relay | `issueRelay`, on the server | `turnIssuer` and `pairingHandler` throw |
 | A store that all your server processes share | `store`, on the server | `pairingHandler` throws |
 
-All play goes through the relay, so that players never learn each other's network address. Any TURN provider will do.
+All play goes through the relay, so that players never learn each other's network address, unless you allow direct connections
+past the relay limit. Any TURN provider will do. The pairing server is trusted when two players first meet: whoever runs it
+could connect them to someone else. Later meetings are signed by the devices themselves.
 
 ## Set it up
 
@@ -61,26 +68,36 @@ export default pairingHandler({
 `turnIssuer` suits a provider that answers a POST with `{iceServers}`. For any other, pass an async function that returns
 fresh ICE servers with temporary credentials.
 
-On the page, extend `PeerSession` with what your two players tell each other.
+**For Vercel this is ready to use:** `node scripts/add-vercel.js <project>` adds the endpoint and its settings to a project,
+new or existing. `node scripts/check-server.js <endpoint> <name>` then checks a server that is running.
+
+Relayed data costs money past the provider's free amount, so the server gives out relay access only when two players have
+met, and at most 20 times an hour and 100 times a day. Set your own `limits`, and read "Limit what it can cost" in AGENTS.md.
+
+On the page, write the rules of the game and open it.
 
 ```js
-class MySession extends PeerSession{
-  async opened(link){if(link.role==="guest")link.send({type:"hello"});}
-  async receive(link,message){
-    if(link.role==="host" && message.type==="hello"){
-      link.send({type:"welcome",copy:this.copy});
-      link.ready=true;this.established(link);
-    }
-    // ...
-  }
-}
-const session=new MySession(game,secretKeptByThisBrowser);
-await session.offer(newRoom());          // host: session.link.ticket.code is the code
-await session.joinCode("ABCDWXYZ");      // guest
+import {SharedSession,defineRules,mergeCount} from "./p2p-engine/index.js";
+
+const rules=defineRules({
+  initial:()=>({berries:0}),
+  validate:({berries})=>Number.isSafeInteger(berries) && berries>=0,
+  apply(state,command,player){if(command.pick)state.berries++;else return false;},
+  reconcile:({base,host,guest})=>({berries:mergeCount(base?.berries,host.berries,guest.berries)})
+});
+const session=new SharedSession(game,secretKeptByThisBrowser,rules);
+session.onChange=state=>draw(state);
+await session.open();                    // the saved game, or a new one
+await session.act({pick:true});          // alone or together
+await session.invite();                  // host: session.link.ticket.code is the code
+await session.join("ABCDWXYZ");          // guest
 ```
 
-`src/session.js` lists every method to override. `example/` is a whole game in which two people pick berries off one field:
-`berry-session.js` has the host's rules, changes, repair, movement and reconnecting in about 90 lines.
+`src/shared-session.js` describes each rule and callback. `example/` is a whole game in which two people pick berries off one
+field, together or apart: `rules.js` has its rules and `main.js` the page.
+
+To keep your own state, or none, extend `PeerSession` instead and send your own messages. `src/session.js` lists every method
+to override.
 
 ## Copy it into a game
 

@@ -12,6 +12,7 @@ import {messages} from "./messages.js";
 // token         First part of an encoded invitation. domain: prefix of what devices sign.
 // presenceType  The `type` of the fast, lossy messages.
 // large         Message types that may exceed 8 KB, by sender.
+//               The types that SharedSession sends are always among them.
 // acceptLarge   Whether a link may receive one now.
 export function defineGame({name,version,title=name,endpoint,token=name,domain=name,presenceType="presence",
   large={},acceptLarge=link=>link.role==="guest" || !link.ready,messages:words={}}){
@@ -21,6 +22,6 @@ export function defineGame({name,version,title=name,endpoint,token=name,domain=n
   if(!/^[a-z0-9-]+$/i.test(token))throw Error("An invitation token can only hold letters, digits and dashes.");
   for(const key of Object.keys(words))if(!Object.hasOwn(messages,key))throw Error("Unknown message: "+key);
   return Object.freeze({name,version,title,endpoint,token,domain,presenceType,acceptLarge,
-    large:{host:new Set(large.host),guest:new Set(large.guest)},
+    large:{host:new Set(["state-welcome","state-copy","state-change",...large.host??[]]),guest:new Set(["state-hello",...large.guest??[]])},
     header:"x-"+name+"-pair",text:Object.freeze({...messages,...words}),log:new ConnectionLog(name,title)});
 }

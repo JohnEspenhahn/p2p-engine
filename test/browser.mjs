@@ -17,14 +17,14 @@ const port=await new Promise(done=>server.stdout.on("data",text=>{const n=/port 
 const browsers=[];
 async function player(){
   const browser=await chromium.launch();browsers.push(browser);
-  const page=await browser.newPage();
+  const page=await (await browser.newContext()).newPage();
   page.on("pageerror",error=>{console.error(error);process.exitCode=1;});
   if(process.env.VERBOSE)page.on("console",message=>console.log(message.text()));
   await page.goto(`http://127.0.0.1:${port}/`);
   return page;
 }
-const status=(page,text)=>page.waitForFunction(text=>document.getElementById("status").textContent.includes(text),text,{timeout:12000});
-const baskets=page=>page.evaluate(()=>session.copy.state.baskets);
+const status=(page,text,timeout=15000)=>page.waitForFunction(text=>document.getElementById("status").textContent.includes(text),text,{timeout});
+const shared=page=>page.evaluate(()=>session.state);
 const walk=(page,x,z)=>page.evaluate(([x,z])=>{me[0]=x;me[1]=z;},[x,z]);
 try{
   const host=await player(),guest=await player();
@@ -39,27 +39,48 @@ try{
   assert.deepEqual(route,["relay","relay"],"players never see each other's address");
 
   await walk(host,1,1.2);await walk(guest,8.8,1.2);
-  for(const page of [host,guest])await page.waitForFunction(()=>session.copy.state.baskets.host===1 && session.copy.state.baskets.guest===1);
+  for(const page of [host,guest])await page.waitForFunction(()=>session.state.basket===2);
   await guest.waitForFunction(()=>other && Math.abs(other[0]-1)<.01);
   // Both reach for one berry. The host decides, and both agree on who has it.
   await Promise.all([host,guest].map(page=>walk(page,3.6,1.2)));
-  for(const page of [host,guest])await page.waitForFunction(()=>session.copy.state.picked[1]);
-  assert.deepEqual(await baskets(host),await baskets(guest));
+  for(const page of [host,guest])await page.waitForFunction(()=>session.state.picked[1]);
+  assert.deepEqual(await shared(host),await shared(guest));
 
   // A damaged copy is noticed at the next change and replaced.
-  await guest.evaluate(()=>{session.copy.state.baskets.host=99;});
+  await guest.evaluate(()=>{session.record.state={...session.state,basket:99};});
   await walk(host,6.2,1.2);
-  await guest.waitForFunction(()=>session.copy.state.picked[2] && session.copy.state.baskets.host<10);
+  await guest.waitForFunction(()=>session.state.picked[2] && session.state.basket===4);
 
-  // A reload finds the other device again, with no code.
-  await guest.waitForFunction(()=>session.pairedDevice(session.link.room,"guest").then(Boolean));
-  await host.waitForFunction(()=>session.pairedDevice(session.link.room,"host").then(Boolean));
+  // A reload opens the save and finds the other device again, with no code.
+  for(const page of [host,guest])await page.waitForFunction(()=>session.pairedDevice(session.room,session.record.role).then(Boolean));
   const old=await host.evaluate(()=>session.link.id);
   await guest.reload();
-  await host.waitForFunction(old=>session.link?.ready && session.link.id!==old,old,{timeout:60000});
+  await host.waitForFunction(old=>session.link?.ready && session.link.id!==old,old,{timeout:25000});
   await status(guest,"playing together");
-  assert.deepEqual(await baskets(guest),await baskets(host));
-  console.log("Two browsers paired by code, shared one world, and found each other again after a reload.");
+  assert.deepEqual(await shared(guest),await shared(host));
+
+  // Both play on without a connection, one of them after closing the page. Then they meet again.
+  await guest.context().setOffline(true);await host.context().setOffline(true);
+  await host.evaluate(()=>session.link.close("",true));
+  for(const page of [host,guest])await page.waitForFunction(()=>!session.together);
+  await walk(host,1,4.8);await walk(guest,1,4.8);
+  for(const page of [host,guest])await page.waitForFunction(()=>session.state.picked[4]);
+  for(let i=0;i<3;i++)await guest.click("#eat");
+  await guest.waitForFunction(()=>session.state.basket===2);
+  await guest.click("#eat");await status(guest,"your friend’s share");
+  await walk(host,3.6,4.8);await host.waitForFunction(()=>session.state.basket===6);
+  await host.context().setOffline(false);await host.reload();await host.waitForFunction(()=>window.session?.state);
+  assert.equal((await shared(host)).basket,6,"the save outlives the page");
+  await guest.context().setOffline(false);
+  await status(guest,"was joined",40000);await status(host,"was joined");
+  // Four together. The host picked two more, the guest picked one and ate three.
+  assert.deepEqual(await shared(guest),await shared(host));
+  assert.equal((await shared(host)).basket,4);
+
+  // The same game can't be open twice in one browser.
+  const twice=await host.context().newPage(),refused=twice.waitForEvent("pageerror");
+  await twice.goto(host.url());assert.match((await refused).message,/another tab/);
+  console.log("Two browsers paired by code, shared one game, played on apart, and were joined again.");
 }finally{
   for(const browser of browsers)await browser.close();
   server.kill();relay.stop();

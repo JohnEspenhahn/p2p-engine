@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {game,issueRelay} from "./game.js";
 import {PeerLink} from "../src/index.js";
+import {encodeSignal,decodeSignal} from "../src/signal.js";
 import {newIdentity,pairIdentity,enrollmentExpiry,randomSecret,signReconnect,verifyReconnect,validRequest} from "../src/identity.js";
 import {exchange,localPairingStore,pairingHandler,turnIssuer} from "../server/index.js";
 
@@ -54,10 +55,18 @@ test("a room code authorizes two relay seats and one reply, with idempotent issu
   const reserve=()=>exchange({game,store,issueRelay:issue},{op:"reserve",room:"ABCDEF",id},client);
   let issued=0;
   const issue=async()=>[{username:"seat-"+(++issued)}];
+  const used=async()=>{
+    const {code,secret,expires}=await reserve();
+    await exchange({game,store,issueRelay:issue},{op:"join",code,secret:guest},client);
+    return {code,secret,expires};
+  };
   const {code,secret}=await reserve(),request=(op,fields={})=>exchange({game,store,issueRelay:issue},{op,code,...fields},client);
   assert.match(code,/^[A-HJ-NP-Z]{8}$/);
-  await assert.rejects(request("join",{secret:guest}),{status:404});
   await assert.rejects(request("relay",{secret:stranger}),{status:403});
+  await assert.rejects(request("relay",{secret}),{status:409},"nobody has used the code");
+  assert.deepEqual(await request("poll",{secret}),{answer:null,joined:false});
+  assert.equal((await request("join",{secret:guest})).pending,true);
+  assert.deepEqual(await request("poll",{secret}),{answer:null,joined:true});
   const [first,concurrent]=await Promise.all([request("relay",{secret}),request("relay",{secret})]);
   assert.ok(first.pending || concurrent.pending);
   assert.deepEqual(await request("relay",{secret}),{iceServers:[{username:"seat-1"}]});
@@ -75,14 +84,14 @@ test("a room code authorizes two relay seats and one reply, with idempotent issu
   assert.equal(outcomes.find(r=>r.status==="rejected").reason.status,409);
   const answer=replies[outcomes.findIndex(r=>r.status==="fulfilled")];
   await request("answer",{secret:guest,answer}); // A lost acknowledgement can be retried.
-  assert.deepEqual(await request("poll",{secret}),{answer});
+  assert.equal((await request("poll",{secret})).answer,answer);
   await assert.rejects(request("join"),{status:409});
   await request("cancel",{secret});await assert.rejects(request("join"),{status:404});
   for(let seat=2;seat<8;seat++){
-    const ticket=await reserve();
+    const ticket=await used();
     await exchange({game,store,issueRelay:issue},{op:"relay",...ticket},client);
   }
-  const other=await reserve();
+  const other=await used();
   await assert.rejects(exchange({game,store,issueRelay:issue},{op:"relay",...other},client),{status:429});
   assert.equal(issued,8);
   await exchange({game,store,issueRelay:issue},{op:"relay",...other},"different address");
@@ -114,7 +123,7 @@ test("a private reconnect code renews its expiry and waits for its host, then ac
   await assert.rejects(request("join",guest,{expectedRoom:"ZZZZZZ"}),{status:409});
   assert.deepEqual(await request("join",guest,{expectedRoom:room}),{offer,expires});
   await request("answer",guest,{answer});
-  assert.deepEqual(await request("poll",ticket.secret),{answer});
+  assert.equal((await request("poll",ticket.secret)).answer,answer);
   await assert.rejects(request("join",guest),{status:409});
   now=expires+1;
   await assert.rejects(request("poll",ticket.secret),{status:404});
@@ -174,4 +183,69 @@ test("the server refuses other sites and hides its own failures",async t=>{
   const failed=await call(pairingHandler({game,issueRelay,store:{allow(){throw Error("secret database address");}}}),{body:reserve});
   assert.equal(failed.statusCode,503);assert.equal(failed.body.error,game.text.serviceDown);
   assert.throws(()=>pairingHandler({game,store:localPairingStore()}),/issueRelay/);
+});
+
+test("what the relay can cost is limited for each network, for the hour, for the day and by the game's own budget",async t=>{
+  t.mock.method(console,"error",()=>{});
+  let now=Date.now();t.mock.method(Date,"now",()=>now);
+  const setup=options=>{
+    const store=localPairingStore();let issued=0;
+    const all={game,store,issueRelay:async()=>[{username:"seat-"+(++issued)}],...options};
+    // One seat of a script that pairs with itself.
+    const seat=async client=>{
+      now+=61000/8;
+      const {code,secret}=await exchange(all,{op:"reserve",room:"ABCDEF",id:"1".repeat(24)},client);
+      await exchange(all,{op:"join",code,secret:"2".repeat(48)},client);
+      return exchange(all,{op:"relay",code,secret},client);
+    };
+    return {seat,count:()=>issued};
+  };
+  const home=setup({limits:{addressPerHour:3,perHour:100,perDay:100}});
+  for(const end of ["1","2:3","ffff:0:0:9"])await home.seat("2001:db8:0:7:"+(end.length>4?end:":"+end));
+  await assert.rejects(home.seat("2001:db8:0:7::abcd"),{status:429},"a home's many IPv6 addresses count as one");
+  await home.seat("2001:db8:0:8::1");await home.seat("::ffff:192.0.2.1");await home.seat("192.0.2.1");await home.seat("192.0.2.1");
+  await assert.rejects(home.seat("192.0.2.1"),{status:429});
+
+  const world=setup({limits:{perHour:2,perDay:3}});
+  let n=0;const anyone=()=>world.seat("visitor "+n++);
+  await anyone();await anyone();
+  await assert.rejects(anyone(),{status:503,message:game.text.relayDown});
+  now+=3600000;await anyone();await assert.rejects(anyone(),{status:503});
+  now+=3600000;await assert.rejects(anyone(),{status:503});assert.equal(world.count(),3);
+  now+=24*3600000;await anyone();assert.equal(world.count(),4);
+
+  const stun=["stun:relay.test:3478"],direct=setup({limits:{perHour:1},stun});
+  assert.equal((await direct.seat("a")).direct,undefined);
+  assert.deepEqual(await direct.seat("b"),{iceServers:[{urls:stun}],direct:true});assert.equal(direct.count(),1);
+
+  let asked=0,left=async()=>true;
+  const budget=setup({budgetLeft:async()=>{asked++;return left();}});
+  await budget.seat("a");await budget.seat("b");assert.equal(asked,1,"the answer is kept for a while");
+  left=async()=>false;now+=301000;await assert.rejects(budget.seat("c"),{status:503});
+  left=async()=>{throw Error("provider down");};now+=301000;await budget.seat("d");assert.equal(budget.count(),3);
+});
+
+test("pages on the listed sites may call from elsewhere, and no others",async()=>{
+  const handler=pairingHandler({game,store:localPairingStore(),issueRelay,origins:["https://game.test"]});
+  const call=async(method,origin,headers={})=>{
+    const res={head:{},setHeader(name,value){this.head[name]=value;},end(text){this.body=text;}};
+    await handler({method,headers:{origin,"sec-fetch-site":"cross-site",...headers},body:{op:"reserve",room:"ABCDEF",id:"a".repeat(24)},socket:{remoteAddress:"x"}},res);
+    return res;
+  };
+  const asked=await call("OPTIONS","https://game.test");
+  assert.equal(asked.statusCode,204);assert.match(asked.head["Access-Control-Allow-Headers"],new RegExp(game.header));
+  const mark={[game.header]:"1"},ok=await call("POST","https://game.test",mark);
+  assert.ok(JSON.parse(ok.body).code);assert.equal(ok.head["Access-Control-Allow-Origin"],"https://game.test");assert.equal(ok.head.Vary,"Origin");
+  for(const origin of ["https://game.test.evil.test","https://other.test","null",undefined]){
+    const no=await call("POST",origin,mark);assert.equal(no.statusCode,403);assert.equal(no.head["Access-Control-Allow-Origin"],undefined);
+    assert.equal((await call("OPTIONS",origin)).statusCode,405);
+  }
+});
+
+test("invitations carry relay routes only, without a player's own address",()=>{
+  const line=(type,more="")=>"a=candidate:1 1 UDP 1 192.0.2.1 5000 typ "+type+more+"\r\n";
+  const sdp="v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n"+line("host")+line("relay"," raddr 192.0.2.9 rport 4444")+line("srflx"," raddr 192.0.2.9 rport 1");
+  const read=direct=>decodeSignal(game,encodeSignal(game,"o","ABCDEF","1".repeat(24),sdp,direct),"o").description.sdp;
+  assert.ok(!read(false).includes("192.0.2.9"));assert.equal(read(false).match(/a=candidate/g).length,1);
+  assert.equal(read(true).match(/a=candidate/g).length,3);
 });

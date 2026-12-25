@@ -2,7 +2,9 @@
 const maxCode=32000;
 const b64url=s=>btoa(s).replaceAll("+","-").replaceAll("/","_").replace(/=+$/,"");
 
-export function encodeSignal(game,type,room,id,sdp){
+export function encodeSignal(game,type,room,id,sdp,direct=false){
+  // Only relay routes, and without the address that each was reached from: that is the player's own.
+  if(!direct)sdp=sdp.replace(/^a=candidate:.*\r?\n/gm,line=>/ typ relay\b/.test(line)?line.replace(/ raddr \S+/," raddr 0.0.0.0").replace(/ rport \d+/," rport 0"):"");
   if(type==="o")sdp=sdp.replace(/^m=/m,`a=x-${game.name}-stream:${game.version}\r\nm=`);
   return [game.token,type,room,id,b64url(sdp)].join(".");
 }

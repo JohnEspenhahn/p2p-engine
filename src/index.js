@@ -5,3 +5,6 @@ export {codeAlphabet,normalizeCode,validCode,displayCode,formatCodeField,validRo
 export {forgetIdentity} from "./identity.js";
 export {stateSync} from "./state-sync.js";
 export {MotionSender,readMotion,MotionPlayer} from "./motion.js";
+export {SharedSession,defineRules,RuleError} from "./shared-session.js";
+export {browserSaves,memorySaves} from "./saves.js";
+export {mergeCount,mergeEntries,budget} from "./reconcile.js";

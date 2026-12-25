@@ -27,6 +27,15 @@ export const messages={
   badUpdate:"The other player sent an unreadable game update. Exchange a fresh code.",
   left:"The other player disconnected.",
   noReply:"The other player’s device did not reply. Reconnect to try again.",
+  // The shared game and its saves
+  notSaved:"This could not be saved on your device.",
+  openElsewhere:"This game is already open in another tab.",
+  noSave:"That game isn’t saved on this device.",
+  saveVersion:"This game was saved by a different version. Refresh the page and try again.",
+  waitForHost:"You can play on when the other player is here.",
+  cannotJoin:"You both played on while apart, and the two games can’t be joined.",
+  sameSeat:"This device has the same player’s game. Join from the other player’s device.",
+  requestFailed:"That didn’t work. Try again.",
   // Devices that remember each other
   unverified:"Couldn’t verify the other player’s device.",
   badSignature:"The device signature could not be verified.",

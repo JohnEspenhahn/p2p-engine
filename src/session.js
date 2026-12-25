@@ -1,10 +1,12 @@
 import {PeerLink} from "./peer-link.js";
 import {decodeSignal} from "./signal.js";
-import {pairRequest,awaitReply} from "./pairing.js";
+import {pairRequest,awaitGuest,awaitReply,joinWhenReady} from "./pairing.js";
 import {loadIdentity} from "./identity.js";
 import {deviceMessage,enrollHost,enrollPeer,reconnectDevice} from "./reconnect.js";
 
 const searchTime=24000,joiningTime=35000;
+// What may wait while a message is handled. An honest player stays far below.
+const maxWaiting=500,maxWaitingSize=4e6;
 const digest=async text=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(text)),0,24),
   n=>n.toString(16).padStart(2,"0")).join("");
 
@@ -40,11 +42,14 @@ export class PeerSession{
     const link=new PeerLink(game,role,room,id);
     this.link=link;this.prepare(link);
     link.onpresence=message=>{if(this.link===link)this.dispatchPresence(link,message);};
-    let queue=Promise.resolve();
-    link.onmessage=message=>{
+    let queue=Promise.resolve(),waiting=0,waitingSize=0;
+    link.onmessage=(message,size=0)=>{
       if(this.link===link && this.receiveNow(link,message))return;
+      waiting++;waitingSize+=size;
+      if(waiting>maxWaiting || waitingSize>maxWaitingSize){link.close(game.text.badUpdate);return;}
       queue=queue.then(()=>this.link===link && link.state!=="closed" && this.dispatch(link,message))
-        .catch(error=>link.close(this.explain(error)??game.text.badUpdate));
+        .catch(error=>link.close(this.explain(error)??game.text.badUpdate))
+        .finally(()=>{waiting--;waitingSize-=size;});
     };
     link.onclose=(reason,interrupted)=>{
       this.closed(link);
@@ -112,14 +117,19 @@ export class PeerSession{
       if(signal.aborted)return;
       link.ticket=await pairRequest(game,"reserve",{room,id:link.id},signal);
       if(signal.aborted){await this.retire(link);return;}
-      await link.offer(link.ticket);
-      const {code,secret}=link.ticket;
-      await pairRequest(game,"publish",{code,secret,offer:link.offerSignal},signal);
-      if(signal.aborted)return;
       link.state="offer";
       game.log.event("room code ready");
-      void awaitReply(link,link.ticket).catch(e=>{if(this.link===link && link.state==="offer")link.close(e.message);});
+      void this.meet(link,link.ticket).catch(e=>{if(this.link===link && link.state==="offer")link.close(e.message);});
     }catch(e){if(this.link===link)link.close(e.message);}
+  }
+  // The connection is prepared only once someone has used the code, so that a code nobody uses
+  // costs no relay credentials.
+  async meet(link,ticket){
+    const {game}=this,{code,secret}=ticket;
+    if(!await awaitGuest(link,ticket))return;
+    await link.offer(ticket);
+    await pairRequest(game,"publish",{code,secret,offer:link.offerSignal},link.lifetime.signal);
+    await awaitReply(link,ticket);
   }
   // Guest: use a code. expectedRoom refuses a code for any other room.
   async joinCode(code,expectedRoom){
@@ -129,7 +139,7 @@ export class PeerSession{
       game.log.event("looking up room code");this.onStatus?.();
       const secret=await digest("relay/"+this.key+"/"+code);
       const seat={code,secret},fields=expectedRoom?{...seat,expectedRoom}:seat;
-      const data=await pairRequest(game,"join",fields,attempt.signal);
+      const data=await joinWhenReady(game,fields,attempt.signal);
       if(attempt.signal.aborted)return;
       const link=await this.answerOffer(data.offer,seat,attempt.signal,expectedRoom);
       if(!link || this.link!==link)return;

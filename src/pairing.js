@@ -41,8 +41,8 @@ export async function relayServers(game,{code,secret},signal){
   let failures=0;
   while(!signal.aborted && Date.now()<deadline && failures<2){
     try{
-      const {iceServers,pending}=await pairRequest(game,"relay",{code,secret},signal);
-      if(iceServers?.length)return iceServers;
+      const {iceServers,direct,pending}=await pairRequest(game,"relay",{code,secret},signal);
+      if(iceServers)return {iceServers,direct:direct===true};
       if(!pending)failures++;
     }catch(error){
       if(signal.aborted)break;
@@ -57,8 +57,19 @@ export async function relayServers(game,{code,secret},signal){
   throw Error(game.text.relayDown);
 }
 
-export async function awaitReply(link,ticket,verifyReply){
-  const {game}=link,signal=link.lifetime.signal,{code,secret,expires}=ticket;
+// Guest: the host prepares its side after the first of these arrives.
+export async function joinWhenReady(game,fields,signal){
+  const deadline=Date.now()+35000;
+  for(;;){
+    const data=await pairRequest(game,"join",fields,signal);
+    if(data.offer || signal.aborted)return data;
+    if(Date.now()>deadline)throw Error(game.text.unreachable);
+    await wait(1500,signal);
+  }
+}
+
+async function pollUntil(link,{code,secret,expires},done){
+  const {game}=link,signal=link.lifetime.signal;
   while(!signal.aborted && link.state==="offer" && Date.now()<expires){
     await wait(Math.min(1500,expires-Date.now()),signal);
     if(signal.aborted || link.state!=="offer")return;
@@ -67,11 +78,15 @@ export async function awaitReply(link,ticket,verifyReply){
     try{data=await pairRequest(game,"poll",{code,secret},signal);}
     catch(e){if(signal.aborted)return;if(!e.status || e.status>=500){await wait(2000,signal);continue;}throw e;}
     if(link.state!=="offer")return;
-    if(data.answer){
-      if(verifyReply && !await verifyReply(data))throw Error(game.text.badSignature);
-      if(signal.aborted)return;
-      game.log.event("automatic reply received");await link.finish(data.answer);return;
-    }
+    if(done(data))return data;
   }
   if(!signal.aborted && link.state==="offer")throw Error(game.text.codeExpired);
+}
+export const awaitGuest=(link,ticket)=>pollUntil(link,ticket,data=>data.joined);
+export async function awaitReply(link,ticket,verifyReply){
+  const {game}=link,data=await pollUntil(link,ticket,data=>data.answer);
+  if(!data)return;
+  if(verifyReply && !await verifyReply(data))throw Error(game.text.badSignature);
+  if(link.lifetime.signal.aborted)return;
+  game.log.event("automatic reply received");await link.finish(data.answer);
 }

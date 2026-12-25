@@ -1,0 +1,5 @@
+{
+  "framework": null,
+  "outputDirectory": "public",
+  "functions": {"api/pair.js": {"maxDuration": 15}}
+}

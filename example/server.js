@@ -17,7 +17,7 @@ const pair=pairingHandler({game:defineGame({name:"berries",version:1,endpoint:"/
 const folder=path=>fileURLToPath(new URL(path,import.meta.url));
 const page=folder("./"),engine=folder("../src/"),types={".html":"text/html",".js":"text/javascript"};
 const server=http.createServer(async(req,res)=>{
-  const path=new URL(req.url,"http://localhost").pathname;
+  const path=req.url.split("?")[0];
   if(path==="/pair")return pair(req,res);
   const root=path.startsWith("/engine/")?engine:page;
   const file=resolve(root,"."+(root===engine?path.slice(7):path==="/"?"/index.html":path));

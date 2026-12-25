@@ -16,7 +16,8 @@ const version=git("rev-parse","HEAD")+(git("status","--porcelain","src","server"
 async function copy(from,to){
   // Replace an earlier copy, but never a folder that holds something else.
   const old=await readdir(to).catch(()=>[]);
-  if(old.length && !old.includes(stamp))throw Error(to+" is not a copy of the engine. Choose an empty folder.");
+  const mark=await readFile(join(to,stamp),"utf8").catch(()=>"");
+  if(old.length && !mark.startsWith("p2p-engine "))throw Error(to+" is not a copy of the engine. Choose an empty folder.");
   if(old.length && (await stat(to)).isDirectory())await rm(to,{recursive:true});
   await mkdir(to,{recursive:true});
   await cp(join(root,from),to,{recursive:true});

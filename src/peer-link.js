@@ -5,7 +5,7 @@ import {randomHex} from "./codes.js";
 // The game's `large` message types are split on the ordered channel. The rest go whole.
 const frameLength=8192,maxFrames=128,frameType="save-frame";
 
-async function gather({game,pc,lifetime:{signal}},description){
+async function gather({game,pc,direct,lifetime:{signal}},description){
   const log=(...entry)=>game.log.event(...entry);
   log("gathering routes",description.type);
   await pc.setLocalDescription(description);
@@ -31,7 +31,7 @@ async function gather({game,pc,lifetime:{signal}},description){
   const counts={host:0,srflx:0,relay:0};
   for(const m of (sdp||"").matchAll(/^a=candidate:.*? typ (host|srflx|relay)\b/gm))counts[m[1]]++;
   log("routes gathered",Object.entries(counts).map(([type,n])=>type+"="+n).join(" "));
-  if(!counts.relay)throw Error(game.text.unreachable);
+  if(!counts.relay && !(direct && counts.host+counts.srflx))throw Error(game.text.unreachable);
   return sdp;
 }
 
@@ -64,10 +64,12 @@ export class PeerLink{
   }
   deadline(ms){clearTimeout(this.timer);this.timer=setTimeout(()=>{this.game.log.event("connection timed out",this.state);this.close(this.game.text.unreachable,true);},ms);}
   async configure(seat){
-    const iceServers=await relayServers(this.game,seat,this.lifetime.signal);
+    // Past the game's relay limit, the server may allow a direct connection instead. Then the two
+    // players can see each other's network address, and some networks don't let them connect.
+    const {iceServers,direct}=await relayServers(this.game,seat,this.lifetime.signal);
     if(this.lifetime.signal.aborted)throw Error(this.game.text.invitationClosed);
-    this.pc.setConfiguration({...this.pc.getConfiguration(),iceTransportPolicy:"relay",iceServers});
-    this.game.log.event("relay configured","required");
+    this.pc.setConfiguration({...this.pc.getConfiguration(),iceTransportPolicy:direct?"all":"relay",iceServers});
+    this.direct=direct;this.game.log.event("routes configured",direct?"direct":"relay only");
   }
   bind(channel){
     const {game}=this,log=(...entry)=>game.log.event(...entry);
@@ -82,7 +84,7 @@ export class PeerLink{
     channel.onmessage=({data})=>{
       if(typeof data!=="string" || data.length>65536){this.close(game.text.unreadableMessage);return;}
       try{
-        let msg=JSON.parse(data);
+        let msg=JSON.parse(data),size=data.length;
         if(msg?.type===frameType){
           if(!game.acceptLarge(this) || !Number.isInteger(msg.count) || msg.count<2 || msg.count>maxFrames ||
             typeof msg.part!=="string" || msg.part.length>frameLength || msg.index!==(this.frames?.parts.length??0))throw Error();
@@ -90,10 +92,10 @@ export class PeerLink{
           if(msg.count!==frame.count || (msg.index<msg.count-1 && msg.part.length!==frameLength))throw Error();
           frame.parts.push(msg.part);
           if(frame.parts.length<frame.count)return;
-          this.frames=null;msg=JSON.parse(frame.parts.join(""));
+          this.frames=null;size=frame.count*frameLength;msg=JSON.parse(frame.parts.join(""));
           if(!game.large[this.role==="host"?"guest":"host"].has(msg?.type))throw Error();
         }else if(this.frames)throw Error();
-        this.onmessage?.(msg);
+        this.onmessage?.(msg,size);
       }catch{this.close(game.text.unreadableMessage);}
     };
   }
@@ -126,14 +128,14 @@ export class PeerLink{
     this.bind(this.pc.createDataChannel(this.game.name+"-v1",{ordered:true}));
     this.bindPresence(this.pc.createDataChannel(this.game.name+"-presence-v1",{ordered:false,maxRetransmits:0}));
     const sdp=await gather(this,await this.pc.createOffer());
-    this.offerSignal=encodeSignal(this.game,"o",this.room,this.id,sdp);
+    this.offerSignal=encodeSignal(this.game,"o",this.room,this.id,sdp,this.direct);
   }
   async answer(description,seat){
     await this.configure(seat);
     try{await this.pc.setRemoteDescription(description);}
     catch{throw Error(this.game.text.inviteRejected);}
     const sdp=await gather(this,await this.pc.createAnswer());
-    this.reply=encodeSignal(this.game,"a",this.room,this.id,sdp);
+    this.reply=encodeSignal(this.game,"a",this.room,this.id,sdp,this.direct);
     if(this.state!=="open")this.state="answer";
   }
   async finish(input){

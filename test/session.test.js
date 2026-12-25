@@ -109,3 +109,15 @@ test("players on different versions are asked to refresh before anything connect
   }
   assert.equal(session.link,null);
 });
+
+test("a flood of messages closes the link",async()=>{
+  globalThis.RTCPeerConnection=class{close(){}};
+  try{
+    const session=new PeerSession(game,"a".repeat(48)),link=session.attach("host","ABCDEF");
+    session.receive=()=>new Promise(()=>{});
+    for(let i=0;i<400;i++)link.onmessage({type:"x"},10);
+    assert.notEqual(link.state,"closed");
+    for(let i=0;i<70;i++)link.onmessage({type:"x"},60000);
+    assert.equal(link.state,"closed");
+  }finally{delete globalThis.RTCPeerConnection;}
+});

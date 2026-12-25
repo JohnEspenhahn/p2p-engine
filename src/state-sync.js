@@ -9,6 +9,15 @@
 const json=value=>JSON.stringify(value,(_,v)=>v && typeof v==="object" && !Array.isArray(v)
   ?Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])):v);
 const encoder=new TextEncoder();
+// JavaScript gives these keys a meaning of its own, so no state may use them.
+const reserved=["__proto__","constructor","prototype"];
+export function checkKeys(value){
+  if(value && typeof value==="object")for(const k of Object.keys(value)){
+    if(reserved.includes(k))throw Error("A state can't have the key "+k);
+    checkKeys(value[k]);
+  }
+}
+const own=(object,k)=>Object.hasOwn(object,k)?object[k]:undefined;
 async function digest(value){
   const bytes=new Uint8Array(await crypto.subtle.digest("SHA-256",encoder.encode(json(value))));
   return Array.from(bytes,b=>b.toString(16).padStart(2,"0")).join("");
@@ -18,8 +27,11 @@ function changes(old,next,path,out){
   if(old && next && typeof old==="object" && typeof next==="object" && Array.isArray(old)===Array.isArray(next)){
     if(Array.isArray(old)){
       for(let i=old.length-1;i>=next.length;i--)out.push([[...path,String(i)]]);
-    }else for(const k of Object.keys(old))if(next[k]===undefined && old[k]!==undefined)out.push([[...path,k]]);
-    for(const k of Object.keys(next))if(next[k]!==undefined)changes(old[k],next[k],[...path,k],out);
+    }else for(const k of Object.keys(old))if(own(next,k)===undefined && old[k]!==undefined)out.push([[...path,k]]);
+    for(const k of Object.keys(next))if(next[k]!==undefined){
+      if(reserved.includes(k))throw Error("A state can't have the key "+k);
+      changes(own(old,k),next[k],[...path,k],out);
+    }
     return;
   }
   out.push([path,next]);
@@ -57,8 +69,7 @@ export function stateSync({field="state",extras=[],checked=["head"]}={}){
       for(const op of change.ops){
         if(!Array.isArray(op) || op.length<1 || op.length>2)throw Error("Invalid change operation");
         const [path,value]=op;
-        if(!Array.isArray(path) || !path.length || path.some(k=>typeof k!=="string" ||
-          k==="__proto__" || k==="constructor" || k==="prototype"))throw Error("Invalid change path");
+        if(!Array.isArray(path) || !path.length || path.some(k=>typeof k!=="string" || reserved.includes(k)))throw Error("Invalid change path");
         let parent=state;
         for(const k of path.slice(0,-1)){
           if(!parent || typeof parent!=="object" || !Object.hasOwn(parent,k))throw Error("Missing change path");
