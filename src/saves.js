@@ -29,9 +29,12 @@ export async function browserSaves(game){
     lock(room){
       if(!globalThis.navigator?.locks)return ()=>{};
       return new Promise((resolve,reject)=>{
-        // A page that is just being reloaded needs a moment to let go.
-        navigator.locks.request(name+":"+room,{signal:AbortSignal.timeout(3000)},()=>new Promise(release=>resolve(release)))
-          .catch(()=>reject(Error(game.text.openElsewhere)));
+        const refuse=()=>reject(Error(game.text.openElsewhere));
+        const hold=lock=>lock?new Promise(release=>resolve(release)):refuse();
+        // A page that is just being reloaded needs a moment to let go. A busy page can miss that
+        // the lock was free all along, so look once more before giving up.
+        navigator.locks.request(name+":"+room,{signal:AbortSignal.timeout(3000)},hold)
+          .catch(()=>navigator.locks.request(name+":"+room,{ifAvailable:true},hold)).catch(refuse);
       });
     }
   };

@@ -116,7 +116,7 @@ carries the play. Do these in order, and stop for your user's yes where it says 
    [Cloudflare's instructions](https://developers.cloudflare.com/realtime/turn/generate-credentials/) with the key's id
    filled in, and `TURN_ISSUER_TOKEN`, the secret. Use `vercel env add <name> production`, which prompts for the value, and
    let your user type the secret.
-5. **Set the budget**, with the variables in the next section, and the limits in `api/pair.js`.
+5. **Set the limits** in `api/pair.js`. See below.
 6. **Deploy** with `vercel deploy --prod`, after a yes. Variables only reach deployments made after they were set.
 7. **Check it:** `node scripts/check-server.js <the deployment's address>/api/pair <the game's name>`. A 401 means that Vercel
    asks visitors to sign in: see Deployment Protection in the project's settings. Previews usually do, so test with the
@@ -138,36 +138,22 @@ the code, and then counts it:
 ```js
 export default pairingHandler({
   // ...
-  budgetLeft:usageBudget({...}),       // what was really used this month. The only real protection
-  revoke:turnRevoker(relay),           // ends what is still in use once the budget is spent
   limits:{perHour:20,perDay:100},      // relay credentials. Two for each time two players connect
   stun:env.STUN_URLS?.split(",")       // optional: what happens past a limit
 });
 ```
 
-- **Budget.** `usageBudget` reads the month's traffic from Cloudflare's
-  [TURN analytics](https://developers.cloudflare.com/realtime/turn/analytics/). Past `gigabytes`, no more relay access is given
-  out and the credentials still in use are revoked. The template sets it up from `TURN_USAGE_URL` (Cloudflare's GraphQL
-  address), `TURN_USAGE_TOKEN`, `TURN_ACCOUNT_ID`, `TURN_KEY_ID` and `TURN_BUDGET_GB`, and warns in the log without them.
-  Your user makes the token, which should only be able to read account analytics. For another provider, pass any async
-  function that returns false once the budget is spent.
-- **What the budget can miss.** It is looked at when somebody connects or asks for a code, at most every five minutes, and
-  Cloudflare's figures come with a delay it doesn't state. Whoever is connected goes on until then, or until the credential
-  expires after an hour. So set it below what your user can afford. To look more often, call `withinBudget(options)` from a
-  scheduled job. If the check fails, play goes on. `usageBudget` and `turnRevoker` follow Cloudflare's documentation and were
-  tested against stand-ins only, so watch the log after the first deployment.
-- **Limits** slow an abuser down, and don't bound the cost. `addressPerHour` (20) holds for one network, `perHour` (20) and
-  `perDay` (100) for the whole game. They are counted in the shared store, so they hold across all of Vercel's servers.
-  Previews count apart from production.
-- **Never call the limits a maximum price.** One credential can open many connections from many computers, and Cloudflare
-  names no limit for that. For scale only: a single connection at 100 Mbit/s moves about 45 GB in the credential's hour,
-  which is $2.25 once the free amount is used up.
+- **Limits.** `addressPerHour` (20) holds for one network, `perHour` (20) and `perDay` (100) for the whole game. They are
+  counted in the shared store, so they hold across all of Vercel's servers.
 - **Past a limit** new connections are refused until it resets. With `STUN_URLS` set to your provider's STUN address, players
   connect directly instead. That's free, but they can then see each other's network address, and it fails on some mobile and
   office networks. Ask your user which they want.
 - **Lifetime.** A credential lasts an hour (`ttl` in `turnIssuer`). At Cloudflare the connection ends soon after, and nothing
   more is billed. The engine then reconnects the players, which takes a few seconds and two more credentials.
-- **Cloudflare can't stop the spending itself.** Its spending limits cover other products, not TURN (December 2026), and its
+- **Never call the limits a maximum price.** They slow an abuser down, but one credential can open many connections from many
+  computers, and Cloudflare names no limit for that. For scale only: a single connection at 100 Mbit/s moves about 45 GB in
+  the credential's hour, which is $2.25 once the free 1,000 GB are used up.
+- **The bill itself can't be capped.** Cloudflare's spending limits cover other products, not TURN (December 2026). Its
   [budget alerts](https://developers.cloudflare.com/billing/manage/budget-alerts/) only send an email. Set one up anyway.
 - **Vercel's firewall** can turn away a flood before it reaches the function. On every plan, one
   [rate limiting rule](https://vercel.com/docs/vercel-firewall/vercel-waf/rate-limiting) for the path `/api/pair`, by IP, 120
@@ -206,10 +192,10 @@ Tell your user, before any account is made, in this shape:
 > to run out, at roughly 200 hours a month of pages waiting for a player. Vercel's free plan is for non-commercial use; a game
 > that earns money needs Pro at $20 a month.
 >
-> The risk is someone abusing the relay, which costs $0.05 per GB past the free 1,000 GB a month. The server checks the month's
-> use and shuts the relay off at 900 GB. The figures come late, so a determined abuser could still go past that before it
-> notices, and I can't give you a guaranteed maximum. Cloudflare can send you an alert but can't stop the spending itself. For
-> the check I need you to make a token that can only read your usage. Should I set it up like this, or not at all?
+> The risk is someone abusing the relay, which costs $0.05 per GB past the free 1,000 GB a month. The game gives out relay
+> access 100 times a day at most, which slows that down but doesn't cap the bill, so I can't give you a guaranteed maximum.
+> Cloudflare can email you when spending passes an amount you choose, but can't stop it. Should I set it up like this, with a
+> lower limit, or not at all?
 
 Keep to these when you adapt it:
 

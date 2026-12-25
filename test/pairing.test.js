@@ -4,7 +4,7 @@ import {game,issueRelay} from "./game.js";
 import {PeerLink} from "../src/index.js";
 import {encodeSignal,decodeSignal} from "../src/signal.js";
 import {newIdentity,pairIdentity,enrollmentExpiry,randomSecret,signReconnect,verifyReconnect,validRequest} from "../src/identity.js";
-import {exchange,localPairingStore,pairingHandler,turnIssuer,turnRevoker,usageBudget} from "../server/index.js";
+import {exchange,localPairingStore,pairingHandler,turnIssuer} from "../server/index.js";
 
 test("saved devices authenticate the exact reconnect transcripts and reject spoofed and replayed signals",async()=>{
   const [localHost,localGuest,stranger]=await Promise.all([newIdentity(),newIdentity(),newIdentity()]);
@@ -185,7 +185,7 @@ test("the server refuses other sites and hides its own failures",async t=>{
   assert.throws(()=>pairingHandler({game,store:localPairingStore()}),/issueRelay/);
 });
 
-test("what the relay can cost is limited for each network, for the hour, for the day and by the game's own budget",async t=>{
+test("relay access is limited for each network, for the hour and for the day",async t=>{
   t.mock.method(console,"error",()=>{});
   let now=Date.now();t.mock.method(Date,"now",()=>now);
   const setup=options=>{
@@ -217,14 +217,6 @@ test("what the relay can cost is limited for each network, for the hour, for the
   const stun=["stun:relay.test:3478"],direct=setup({limits:{perHour:1},stun});
   assert.equal((await direct.seat("a")).direct,undefined);
   assert.deepEqual(await direct.seat("b"),{iceServers:[{urls:stun}],direct:true});assert.equal(direct.count(),1);
-
-  let asked=0,left=async()=>true;
-  const revoked=[];
-  const budget=setup({revoke:async name=>{revoked.push(name);},budgetLeft:async()=>{asked++;return left();}});
-  await budget.seat("a");await budget.seat("b");assert.equal(asked,1,"the answer is kept for a while");
-  left=async()=>false;now+=301000;await assert.rejects(budget.seat("c"),{status:503});
-  assert.deepEqual(revoked,["seat-1","seat-2"],"what is still in use ends with the budget");
-  left=async()=>{throw Error("provider down");};now+=301000;await budget.seat("d");assert.equal(budget.count(),3);
 });
 
 test("pages on the listed sites may call from elsewhere, and no others",async()=>{
@@ -250,21 +242,4 @@ test("invitations carry relay routes only, without a player's own address",()=>{
   const read=direct=>decodeSignal(game,encodeSignal(game,"o","ABCDEF","1".repeat(24),sdp,direct),"o").description.sdp;
   assert.ok(!read(false).includes("192.0.2.9"));assert.equal(read(false).match(/a=candidate/g).length,1);
   assert.equal(read(true).match(/a=candidate/g).length,3);
-});
-
-test("the budget reads this month's use of one key, and a credential can be revoked",async t=>{
-  let answer,asked;
-  t.mock.method(globalThis,"fetch",async(url,options)=>{asked={url:String(url),...options};return answer;});
-  const usage=groups=>Response.json({data:{viewer:{accounts:[{callsTurnUsageAdaptiveGroups:groups}]}},errors:null});
-  const left=usageBudget({url:"https://usage.test/graphql",token:"read-only",account:"a",key:"k",gigabytes:10});
-  answer=usage([{sum:{egressBytes:9.9e9}}]);assert.equal(await left(),true);
-  const {variables}=JSON.parse(asked.body);
-  assert.deepEqual([variables.account,variables.key,variables.from.slice(-2)],["a","k","01"]);
-  answer=usage([{sum:{egressBytes:1e10}}]);assert.equal(await left(),false);
-  answer=usage([]);assert.equal(await left(),true,"nothing used yet");
-  answer=Response.json({data:null,errors:[{message:"no"}]});await assert.rejects(left());
-  assert.throws(()=>usageBudget({url:"https://usage.test/graphql"}),/needs/);
-  answer=new Response(null,{status:204});
-  await turnRevoker({url:"https://issuer.test/keys/k/credentials/generate-ice-servers",token:"t"})("na/me");
-  assert.equal(asked.url,"https://issuer.test/keys/k/credentials/na%2Fme/revoke");
 });
