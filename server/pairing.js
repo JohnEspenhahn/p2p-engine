@@ -25,20 +25,37 @@ function network(client){
 const bucketFor=client=>createHash("sha256").update(network(client)).digest("hex").slice(0,24);
 const hour=3600,day=24*hour;
 
-// Asks the game's own check, at most once in five minutes. If the check itself fails, the
-// limits on the number of credentials still hold, so play goes on.
-async function withinBudget(store,budgetLeft){
+// Asks the game's own check, at most once in five minutes, and revokes what is still in use when
+// the budget is spent. If the check itself fails, the limits on the number of credentials still
+// hold, so play goes on. Runs whenever players connect. A scheduled job can call it as well.
+export async function withinBudget({store,budgetLeft,revoke}){
   if(!budgetLeft)return true;
   const key="relay-budget";
   let known=await store.get(key);
   if(!known){
     try{known=await budgetLeft()?"left":"spent";}
     catch{console.error("Could not check the relay budget.");known="unknown";}
-    await store.create(key,known,300);
+    if(await store.create(key,known,300) && known==="spent" && revoke)await revokeAll(store,revoke);
   }
   return known!=="spent";
 }
-async function seatRelay(game,store,code,record,role,client,{issueRelay,limits,budgetLeft,stun}){
+// The names of the credentials from the last hours, so that they can be revoked.
+const live="relay-live";
+async function remember(store,iceServers){
+  const names=iceServers.map(server=>server.username).filter(Boolean);
+  for(let tries=0;tries<5;tries++){
+    const old=await store.get(live),next=JSON.stringify([...JSON.parse(old??"[]"),...names].slice(-500));
+    if(old?await store.replace(live,old,next,2*hour):await store.create(live,next,2*hour))return;
+  }
+  console.error("Could not note a relay credential for revoking.");
+}
+async function revokeAll(store,revoke){
+  const names=JSON.parse(await store.get(live)??"[]");
+  const results=await Promise.allSettled(names.map(name=>revoke(name)));
+  console.error("The relay budget is spent. Revoked",results.filter(r=>r.status==="fulfilled").length,"of",names.length,"credentials.");
+}
+async function seatRelay(game,store,code,record,role,client,options){
+  const {issueRelay,limits,revoke,stun}=options;
   const {text}=game,key=code+":"+record.id+":"+role+":relay";
   const current=await store.get(key);
   if(current==="pending")return {pending:true};
@@ -53,10 +70,12 @@ async function seatRelay(game,store,code,record,role,client,{issueRelay,limits,b
   try{
     const from=bucketFor(client);
     if(!await store.allow(from,8,"relay") || !await store.allow(from,limits.addressPerHour,"relay-hour",hour))fail(429,text.tooManyConnections);
-    // Relayed data costs money, and a script can pair with itself. These bound what it can run up.
-    if(await withinBudget(store,budgetLeft) && await store.allow("all",limits.perHour,"relay-hour",hour) &&
-      await store.allow("all",limits.perDay,"relay-day",day))result={iceServers:await issueRelay()};
-    else{
+    // Relayed data costs money, and a script can pair with itself.
+    if(await withinBudget(options) && await store.allow("all",limits.perHour,"relay-hour",hour) &&
+      await store.allow("all",limits.perDay,"relay-day",day)){
+      result={iceServers:await issueRelay()};
+      if(revoke)await remember(store,result.iceServers);
+    }else{
       console.error("The game's relay limit is reached.",stun?.length?"Connecting players directly.":"Refusing connections.");
       if(!stun?.length)fail(503,text.relayDown);
       result={iceServers:[{urls:stun}],direct:true};
@@ -69,16 +88,18 @@ async function seatRelay(game,store,code,record,role,client,{issueRelay,limits,b
   return result;
 }
 
-// How many relay credentials to give out. Two players who connect take two, and two more
-// whenever they reconnect. The most a day can cost is
-//   perDay x the credentials' lifetime x the fastest a relay goes x the provider's price.
+// How many relay credentials to give out. Two players who connect take two, and two more whenever
+// they reconnect. This limits how often someone gets in, not how much they use once they are:
+// one credential can open many connections at once. Only budgetLeft looks at the real use.
 export const relayLimits={addressPerHour:20,perHour:20,perDay:100};
 
 // The rules of a pairing: one code, one offer, one answer, two seats.
 // store        Holds short-lived text. See localPairingStore.
 // issueRelay   Returns fresh ICE servers with temporary credentials.
 // limits       Replaces any of relayLimits.
-// budgetLeft   Optional: asks the relay's provider whether there is any of the game's budget left.
+// budgetLeft   Asks the relay's provider whether any of the game's budget is left. See usageBudget.
+//              Optional, but without it nothing limits what the relay can cost.
+// revoke       Optional: ends the credential with this name. Used when the budget is spent. See turnRevoker.
 // stun         Optional: STUN addresses. Past a limit, players then connect directly, and can see
 //              each other's network address. Without it, they can't connect until the limit resets.
 export async function exchange(options,body,client){
@@ -102,6 +123,7 @@ export async function exchange(options,body,client){
     if(!await store.allow(bucketFor(client),op==="join"?90:15,op))fail(429,text.tooManyAttempts);
   }
   if(op==="reserve"){
+    await withinBudget(options);
     const {room,id,reconnect,device}=body;
     if(!validRoom(room) || !validHex(id,24))
       fail(400,text.invitationUnreadable);

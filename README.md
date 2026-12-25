@@ -71,8 +71,9 @@ fresh ICE servers with temporary credentials.
 **For Vercel this is ready to use:** `node scripts/add-vercel.js <project>` adds the endpoint and its settings to a project,
 new or existing. `node scripts/check-server.js <endpoint> <name>` then checks a server that is running.
 
-Relayed data costs money past the provider's free amount, so the server gives out relay access only when two players have
-met, and at most 20 times an hour and 100 times a day. Set your own `limits`, and read "Limit what it can cost" in AGENTS.md.
+Relayed data costs money past the provider's free amount, and anyone who finds the endpoint can use the relay. Give the server
+a `budgetLeft` check, which shuts the relay off when the month's budget is spent. It also gives out access only when two
+players have met, at most 20 times an hour and 100 times a day. Read "Limit what it can cost" in AGENTS.md.
 
 On the page, write the rules of the game and open it.
 
