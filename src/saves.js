@@ -26,16 +26,20 @@ export async function browserSaves(game){
     // Asks the browser not to clear the saves when space runs short. Some ask the player first.
     keep:async()=>await navigator.storage?.persist?.()??false,
     // Two tabs with one save would overwrite each other. Returns what lets go of it.
-    lock(room){
-      if(!globalThis.navigator?.locks)return ()=>{};
-      return new Promise((resolve,reject)=>{
-        const refuse=()=>reject(Error(game.text.openElsewhere));
-        const hold=lock=>lock?new Promise(release=>resolve(release)):refuse();
-        // A page that is just being reloaded needs a moment to let go. A busy page can miss that
-        // the lock was free all along, so look once more before giving up.
-        navigator.locks.request(name+":"+room,{signal:AbortSignal.timeout(3000)},hold)
-          .catch(()=>navigator.locks.request(name+":"+room,{ifAvailable:true},hold)).catch(refuse);
-      });
+    async lock(room){
+      const locks=globalThis.navigator?.locks;
+      if(!locks)return ()=>{};
+      // Nothing to wait on with a time limit: a busy page hears too late that the lock was given to it, gives up, and then
+      // finds it held by its own first question. So ask again and again, by count and not by the clock. A page that is just
+      // being reloaded has some three seconds to let go.
+      for(let left=12;;left--){
+        const release=await new Promise(answer=>{
+          locks.request(name+":"+room,{ifAvailable:true},lock=>lock?new Promise(answer):answer()).catch(()=>answer());
+        });
+        if(release)return release;
+        if(!left)throw Error(game.text.openElsewhere);
+        await new Promise(next=>setTimeout(next,250));
+      }
     }
   };
 }
